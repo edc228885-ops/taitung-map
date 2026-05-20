@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台東地籍多點導航修正版</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    @import url("https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap");
+    body { font-family: "Noto Sans TC", system-ui, sans-serif; background: #eef2f7; }
+    #map { min-height: 420px; height: 100%; z-index: 1; }
+    .scrollbar::-webkit-scrollbar { width: 6px; }
+    .scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+    #loading {
+      display: none; position: fixed; inset: 0; z-index: 9999;
+      background: rgba(15, 23, 42, .58); align-items: center; justify-content: center;
+      color: white; text-align: center; padding: 24px;
+    }
+    #loading.show { display: flex; }
+    .spinner {
+      width: 42px; height: 42px; margin: 0 auto 12px;
+      border: 4px solid rgba(255,255,255,.28); border-top-color: #10b981;
+      border-radius: 999px; animation: spin .8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body class="min-h-screen p-3 md:p-6">
+  <div id="loading">
+    <div>
+      <div class="spinner"></div>
+      <div id="loadingText" class="text-sm font-bold">處理中...</div>
+    </div>
+  </div>
+
+  <main class="mx-auto flex h-[95vh] max-w-7xl flex-col overflow-hidden rounded-xl bg-white shadow-xl lg:flex-row">
+    <section class="flex w-full flex-col overflow-hidden border-b border-slate-200 p-4 lg:w-[44%] lg:border-b-0 lg:border-r">
+      <header class="mb-3 shrink-0">
+        <div class="mb-1 flex items-center gap-2 text-emerald-700">
+          <i class="fa-solid fa-map-location-dot text-2xl"></i>
+          <h1 class="text-xl font-bold text-slate-900">台東地籍多點導航</h1>
+        </div>
+        <p class="text-xs leading-5 text-slate-500">批次選取多筆地號或手動輸入 GPS，排序後開啟 Google Maps 多點導航。</p>
+      </header>
+
+      <div class="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+        <strong>API 注意：</strong>地籍位置 API 可能因權限或 CORS 被瀏覽器擋下；本頁已修正官方 API 路徑，但若仍無法查詢，請改用手動 GPS 模式，或改成後端代理查詢。
+      </div>
+
+      <div class="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+        <div class="mb-3 grid grid-cols-2 gap-2">
+          <button id="tabApi" type="button" class="rounded-md bg-emerald-600 px-3 py-2 text-xs font-bold text-white" onclick="switchTab('api')">
+            <i class="fa-solid fa-magnifying-glass mr-1"></i> API 查詢
+          </button>
+          <button id="tabGps" type="button" class="rounded-md bg-slate-200 px-3 py-2 text-xs font-bold text-slate-700" onclick="switchTab('gps')">
+            <i class="fa-solid fa-location-dot mr-1"></i> 手動 GPS
+          </button>
+        </div>
+
+        <div id="panelApi">
+          <div class="mb-3 grid grid-cols-2 gap-2">
+            <label class="block">
+              <span class="mb-1 block text-xs font-bold text-slate-600">鄉鎮市區</span>
+              <select id="township" class="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm" onchange="fetchSections()">
+                <option value="">請選擇</option>
+                <option value="V01">臺東市</option>
+                <option value="V02">成功鎮</option>
+                <option value="V03">關山鎮</option>
+                <option value="V04">卑南鄉</option>
+                <option value="V05">大武鄉</option>
+                <option value="V06">太麻里鄉</option>
+                <option value="V07">東河鄉</option>
+                <option value="V08">長濱鄉</option>
+                <option value="V09">鹿野鄉</option>
+                <option value="V10">池上鄉</option>
+                <option value="V11">綠島鄉</option>
+                <option value="V12">延平鄉</option>
+                <option value="V13">海端鄉</option>
+                <option value="V14">達仁鄉</option>
+                <option value="V15">金峰鄉</option>
+                <option value="V16">蘭嶼鄉</option>
+              </select>
+            </label>
+            <label class="block">
+              <span class="mb-1 flex items-center justify-between text-xs font-bold text-slate-600">
+                地段 <i id="sectionLoading" class="fa-solid fa-spinner fa-spin hidden text-emerald-600"></i>
+              </span>
+              <select id="section" class="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm">
+                <option value="">請先選擇鄉鎮</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid grid-cols-[1fr_auto] gap-2">
+            <input id="parcelNo" class="rounded-md border border-slate-300 px-3 py-2 font-mono text-sm" placeholder="地號，例如 872-4 或 340" onkeydown="if(event.key==='Enter') addSingleParcel()" />
+            <button id="addBtn" type="button" class="rounded-md bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700" onclick="addSingleParcel()">
+              <i class="fa-solid fa-plus"></i> 加入
+            </button>
+          </div>
+        </div>
+
+        <div id="panelGps" class="hidden space-y-2">
+          <input id="gpsLabel" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm" placeholder="地點名稱，例如 金星段872-4地號" />
+          <div class="grid grid-cols-2 gap-2">
+            <input id="gpsLat" type="number" step="0.000001" class="rounded-md border border-slate-300 px-3 py-2 font-mono text-sm" placeholder="緯度 22.61" />
+            <input id="gpsLng" type="number" step="0.000001" class="rounded-md border border-slate-300 px-3 py-2 font-mono text-sm" placeholder="經度 120.92" />
+          </div>
+          <button type="button" class="w-full rounded-md bg-blue-600 px-3 py-2 text-sm font-bold text-white hover:bg-blue-700" onclick="addGpsParcel()">
+            <i class="fa-solid fa-plus"></i> 手動加入
+          </button>
+        </div>
+
+        <div class="mt-3 border-t border-slate-200 pt-3">
+          <button type="button" class="text-xs font-bold text-emerald-700" onclick="toggleBatchPanel()">
+            <i id="batchIcon" class="fa-solid fa-caret-right mr-1"></i> 批次貼上地號
+          </button>
+          <div id="batchPanel" class="mt-2 hidden space-y-2">
+            <textarea id="batchInput" rows="4" class="w-full rounded-md border border-slate-300 p-2 text-xs" placeholder="太麻里鄉金星段872-4地號&#10;成功鎮三仙段340&#10;卑南鄉賓朗段120-1"></textarea>
+            <button id="batchBtn" type="button" class="w-full rounded-md bg-slate-700 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800" onclick="importBatchParcels()">解析並匯入</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="mb-2 flex items-center justify-between">
+        <h2 class="text-sm font-bold text-slate-700">巡視清單 <span class="text-emerald-700">(<span id="parcelCount">0</span>/10)</span></h2>
+        <button type="button" class="rounded px-2 py-1 text-xs font-bold text-rose-600 hover:bg-rose-50" onclick="clearAll()">
+          <i class="fa-solid fa-trash-can"></i> 清空
+        </button>
+      </div>
+      <div id="parcelList" class="scrollbar flex-1 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2">
+        <div id="emptyState" class="flex h-full flex-col items-center justify-center px-5 text-center text-slate-400">
+          <i class="fa-solid fa-map-pin mb-3 text-3xl text-emerald-200"></i>
+          <p class="text-sm font-bold text-slate-600">尚無地點</p>
+          <p class="mt-1 text-xs">請先加入地號或 GPS 座標。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="flex w-full flex-1 flex-col overflow-hidden bg-slate-50 p-4 lg:w-[56%]">
+      <div class="mb-2 flex items-center justify-between">
+        <h2 class="text-sm font-bold text-slate-700"><i class="fa-solid fa-earth-asia text-blue-600"></i> 地圖預覽</h2>
+        <span id="status" class="rounded-full bg-emerald-100 px-2 py-1 text-[11px] font-bold text-emerald-800">就緒</span>
+      </div>
+      <div class="min-h-0 flex-1 overflow-hidden rounded-lg border border-slate-200 bg-white">
+        <div id="map"></div>
+      </div>
+
+      <div class="mt-4 rounded-lg border border-slate-200 bg-white p-3">
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <button id="locateBtn" type="button" class="rounded-md bg-slate-700 px-3 py-2 text-sm font-bold text-white hover:bg-slate-800" onclick="setStartFromDevice()">
+            <i class="fa-solid fa-crosshairs"></i> 設定起點
+          </button>
+          <button id="optimizeBtn" type="button" disabled class="rounded-md bg-indigo-600 px-3 py-2 text-sm font-bold text-white disabled:bg-slate-200 disabled:text-slate-400" onclick="optimizeRouteTSP()">
+            <i class="fa-solid fa-wand-magic-sparkles"></i> 排序最佳化
+          </button>
+          <button id="navBtn" type="button" disabled class="rounded-md bg-emerald-600 px-3 py-2 text-sm font-bold text-white disabled:bg-slate-200 disabled:text-slate-400" onclick="startGoogleMapNavigation()">
+            <i class="fa-brands fa-google"></i> Google Maps
+          </button>
+        </div>
+        <p class="mt-2 text-xs leading-5 text-slate-500">排序使用目前起點的最近鄰演算法。Google Maps URL 會依目前清單順序開啟多點導航，最多 10 個目的地。</p>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    if (location.protocol === "file:") {
+      location.replace("http://127.0.0.1:8789/taitung_multi_parcel_navigation_fixed.html");
+    }
+
+    const CITY_CODE = "V";
+    const MAX_PARCELS = 10;
+    const DEFAULT_START = { lat: 22.7554, lng: 121.1505, label: "台東市" };
+    const townshipNames = {
+      V01: "臺東市", V02: "成功鎮", V03: "關山鎮", V04: "卑南鄉",
+      V05: "大武鄉", V06: "太麻里鄉", V07: "東河鄉", V08: "長濱鄉",
+      V09: "鹿野鄉", V10: "池上鄉", V11: "綠島鄉", V12: "延平鄉",
+      V13: "海端鄉", V14: "達仁鄉", V15: "金峰鄉", V16: "蘭嶼鄉"
+    };
+    const townshipCodesByName = Object.entries(townshipNames).reduce((acc, [code, name]) => {
+      acc[name] = code;
+      if (name === "臺東市") acc["台東市"] = code;
+      return acc;
+    }, {});
+
+    let parcels = [];
+    let startPoint = { ...DEFAULT_START };
+    let sectionCache = {};
+    let map;
+    let markerLayer;
+    let routeLine;
+
+    const $ = (id) => document.getElementById(id);
+    const els = {
+      township: $("township"), section: $("section"), parcelNo: $("parcelNo"),
+      sectionLoading: $("sectionLoading"), parcelList: $("parcelList"), emptyState: $("emptyState"),
+      parcelCount: $("parcelCount"), optimizeBtn: $("optimizeBtn"), navBtn: $("navBtn"),
+      status: $("status"), loading: $("loading"), loadingText: $("loadingText"),
+      addBtn: $("addBtn"), batchPanel: $("batchPanel"), batchIcon: $("batchIcon"),
+      batchInput: $("batchInput"), batchBtn: $("batchBtn")
+    };
+
+    window.addEventListener("load", () => {
+      map = L.map("map", { preferCanvas: true }).setView([22.7554, 121.1505], 11);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "&copy; OpenStreetMap contributors"
+      }).addTo(map);
+      markerLayer = L.layerGroup().addTo(map);
+      updateMapVisuals();
+    });
+
+    function showLoading(text) {
+      els.loadingText.textContent = text;
+      els.loading.classList.add("show");
+    }
+
+    function hideLoading() {
+      els.loading.classList.remove("show");
+    }
+
+    function setStatus(text, tone = "emerald") {
+      const tones = {
+        emerald: "bg-emerald-100 text-emerald-800",
+        blue: "bg-blue-100 text-blue-800",
+        amber: "bg-amber-100 text-amber-800",
+        red: "bg-red-100 text-red-800"
+      };
+      els.status.className = `rounded-full px-2 py-1 text-[11px] font-bold ${tones[tone] || tones.emerald}`;
+      els.status.textContent = text;
+    }
+
+    function switchTab(tab) {
+      const api = tab === "api";
+      $("panelApi").classList.toggle("hidden", !api);
+      $("panelGps").classList.toggle("hidden", api);
+      $("tabApi").className = `rounded-md px-3 py-2 text-xs font-bold ${api ? "bg-emerald-600 text-white" : "bg-slate-200 text-slate-700"}`;
+      $("tabGps").className = `rounded-md px-3 py-2 text-xs font-bold ${api ? "bg-slate-200 text-slate-700" : "bg-blue-600 text-white"}`;
+    }
+
+    async function fetchText(url) {
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const buffer = await response.arrayBuffer();
+      const charset = response.headers.get("content-type")?.match(/charset=([^;]+)/i)?.[1] || "utf-8";
+      return new TextDecoder(charset).decode(buffer);
+    }
+
+    async function fetchJson(url) {
+      const response = await fetch(url, { cache: "no-store" });
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (_) {
+        data = null;
+      }
+      if (!response.ok || !data?.ok) {
+        throw new Error(data?.error || `HTTP ${response.status}`);
+      }
+      return data;
+    }
+
+    async function fetchSections() {
+      const townCode = els.township.value;
+      els.section.innerHTML = "<option value=\"\">請選擇地段</option>";
+      if (!townCode) return;
+      if (sectionCache[townCode]) {
+        populateSections(sectionCache[townCode]);
+        return;
+      }
+
+      els.sectionLoading.classList.remove("hidden");
+      try {
+        const data = await fetchJson(`/api/sections?town=${encodeURIComponent(townCode)}`);
+        const list = data.sections || [];
+        list.sort((a, b) => a.name.localeCompare(b.name, "zh-Hant"));
+        sectionCache[townCode] = list;
+        populateSections(list);
+        setStatus("地段清單已載入", "emerald");
+      } catch (error) {
+        console.error(error);
+        els.section.innerHTML = "<option value=\"\">API 連線失敗</option>";
+        setStatus("地段 API 失敗", "red");
+      } finally {
+        els.sectionLoading.classList.add("hidden");
+      }
+    }
+
+    function populateSections(list) {
+      els.section.innerHTML = "<option value=\"\">請選擇地段</option>";
+      list.forEach((section) => {
+        const option = document.createElement("option");
+        option.value = section.code;
+        option.textContent = section.name;
+        els.section.appendChild(option);
+      });
+    }
+
+    function formatLandNo(raw) {
+      const normalized = String(raw).trim().replace(/[－—–_/\s]+/g, "-");
+      const [mainRaw, subRaw = "0"] = normalized.split("-");
+      const main = mainRaw.replace(/\D/g, "");
+      const sub = subRaw.replace(/\D/g, "");
+      if (!main || main.length > 4 || sub.length > 4) {
+        throw new Error("地號格式錯誤，請輸入 872-4 或 340 這類格式。");
+      }
+      return `${main.padStart(4, "0")}${sub.padStart(4, "0")}`;
+    }
+
+    function parseCoordinateXml(xmlText) {
+      const xml = new DOMParser().parseFromString(xmlText, "text/xml");
+      const firstNumber = (...selectors) => {
+        for (const selector of selectors) {
+          const value = xml.querySelector(selector)?.textContent?.trim();
+          if (value && Number.isFinite(Number(value))) return Number(value);
+        }
+        return null;
+      };
+
+      const lng = firstNumber("LONGITUDE", "longitude", "repX", "wgs84a");
+      const lat = firstNumber("LATITUDE", "latitude", "repY", "wgs84b");
+      if (lat !== null && lng !== null && isTaiwanCoordinate(lat, lng)) return { lat, lng };
+      return null;
+    }
+
+    function isTaiwanCoordinate(lat, lng) {
+      return lat >= 21 && lat <= 26 && lng >= 119 && lng <= 123;
+    }
+
+    function twd97ToWgs84(x, y) {
+      const a = 6378137.0;
+      const b = 6356752.314245;
+      const lng0 = 121 * Math.PI / 180;
+      const k0 = 0.9999;
+      const dx = 250000;
+      const e = Math.sqrt(1 - (b * b) / (a * a));
+      const e2 = (e * e) / (1 - e * e);
+      const xAdj = Number(x) - dx;
+      const yAdj = Number(y);
+      const m = yAdj / k0;
+      const mu = m / (a * (1 - e ** 2 / 4 - 3 * e ** 4 / 64 - 5 * e ** 6 / 256));
+      const e1 = (1 - Math.sqrt(1 - e ** 2)) / (1 + Math.sqrt(1 - e ** 2));
+      const fp = mu
+        + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * Math.sin(2 * mu)
+        + (21 * e1 ** 2 / 16 - 55 * e1 ** 4 / 32) * Math.sin(4 * mu)
+        + (151 * e1 ** 3 / 96) * Math.sin(6 * mu)
+        + (1097 * e1 ** 4 / 512) * Math.sin(8 * mu);
+      const c1 = e2 * Math.cos(fp) ** 2;
+      const t1 = Math.tan(fp) ** 2;
+      const r1 = a * (1 - e ** 2) / (1 - e ** 2 * Math.sin(fp) ** 2) ** 1.5;
+      const n1 = a / Math.sqrt(1 - e ** 2 * Math.sin(fp) ** 2);
+      const d = xAdj / (n1 * k0);
+      const lat = fp - (n1 * Math.tan(fp) / r1) * (
+        d ** 2 / 2
+        - (5 + 3 * t1 + 10 * c1 - 4 * c1 ** 2 - 9 * e2) * d ** 4 / 24
+        + (61 + 90 * t1 + 298 * c1 + 45 * t1 ** 2 - 252 * e2 - 3 * c1 ** 2) * d ** 6 / 720
+      );
+      const lng = lng0 + (
+        d
+        - (1 + 2 * t1 + c1) * d ** 3 / 6
+        + (5 - 2 * c1 + 28 * t1 - 3 * c1 ** 2 + 8 * e2 + 24 * t1 ** 2) * d ** 5 / 120
+      ) / Math.cos(fp);
+      return { lat: lat * 180 / Math.PI, lng: lng * 180 / Math.PI };
+    }
+
+    function parsePointWkt(wkt) {
+      const match = String(wkt || "").match(/POINT\s*\(\s*([0-9.]+)\s+([0-9.]+)\s*\)/i);
+      if (!match) return null;
+      return { x: Number(match[1]), y: Number(match[2]) };
+    }
+
+    function splitLandNo(raw) {
+      const normalized = String(raw).trim().replace(/[－—–_/\s]+/g, "-");
+      const [mainRaw, subRaw = "0"] = normalized.split("-");
+      const main = Number(mainRaw.replace(/\D/g, ""));
+      const sub = Number(subRaw.replace(/\D/g, ""));
+      if (!Number.isFinite(main) || !Number.isFinite(sub)) throw new Error("地號格式錯誤。");
+      return { main, sub };
+    }
+
+    function fetchJsonp(url, callbackParam = "callback", timeoutMs = 12000) {
+      return new Promise((resolve, reject) => {
+        const callbackName = `jsonp_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+        const script = document.createElement("script");
+        let settled = false;
+        const cleanup = () => {
+          delete window[callbackName];
+          script.remove();
+        };
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error("JSONP timeout"));
+        }, timeoutMs);
+
+        window[callbackName] = (data) => {
+          if (!settled && (Array.isArray(data) || data && typeof data === "object")) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(data);
+            setTimeout(cleanup, 0);
+          }
+          return data;
+        };
+
+        const target = new URL(url);
+        target.searchParams.set(callbackParam, callbackName);
+        script.src = target.toString();
+        script.onload = () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            cleanup();
+            reject(new Error("JSONP loaded but did not call callback"));
+          }
+        };
+        script.onerror = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          cleanup();
+          reject(new Error("JSONP load failed"));
+        };
+        document.head.appendChild(script);
+      });
+    }
+
+    async function fetchTtgisParcelCenter(townCode, sectionCode, rawNo) {
+      const data = await fetchJson(`/api/parcel?town=${encodeURIComponent(townCode)}&sect=${encodeURIComponent(sectionCode)}&landNo=${encodeURIComponent(rawNo)}`);
+      const center = data.parcel;
+      return {
+        lat: center.lat,
+        lng: center.lng,
+        source: "ttgis",
+        ttgisUrl: center.ttgisUrl,
+        meta: data.raw
+      };
+    }
+
+    async function fetchParcelCenter(townCode, sectionCode, landNo8, rawNo) {
+      return fetchTtgisParcelCenter(townCode, sectionCode, rawNo);
+    }
+
+    async function addSingleParcel() {
+      if (parcels.length >= MAX_PARCELS) return alert(`最多支援 ${MAX_PARCELS} 個目的地。`);
+      const townCode = els.township.value;
+      const sectionCode = els.section.value;
+      const rawNo = els.parcelNo.value.trim();
+      if (!townCode || !sectionCode || !rawNo) return alert("請完整選擇鄉鎮、地段，並輸入地號。");
+
+      let landNo8;
+      try {
+        landNo8 = formatLandNo(rawNo);
+      } catch (error) {
+        return alert(error.message);
+      }
+
+      const sectionName = els.section.options[els.section.selectedIndex].textContent;
+      els.addBtn.disabled = true;
+      showLoading(`查詢 ${townshipNames[townCode]}${sectionName}${rawNo}...`);
+      try {
+        const center = await fetchParcelCenter(townCode, sectionCode, landNo8, rawNo);
+        addParcel({ label: `${townshipNames[townCode]}${sectionName}${rawNo}地號`, ...center });
+        els.parcelNo.value = "";
+      } catch (error) {
+        setStatus("地籍通查詢失敗", "red");
+        alert(`地籍通查詢失敗：${error.message}`);
+      } finally {
+        hideLoading();
+        els.addBtn.disabled = false;
+      }
+    }
+
+    function addGpsParcel() {
+      if (parcels.length >= MAX_PARCELS) return alert(`最多支援 ${MAX_PARCELS} 個目的地。`);
+      const label = $("gpsLabel").value.trim() || "手動地點";
+      const lat = Number($("gpsLat").value);
+      const lng = Number($("gpsLng").value);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return alert("請輸入有效的經緯度。");
+      if (!isTaiwanCoordinate(lat, lng)) return alert("座標不在台灣常見範圍內，請確認是否輸入反了。");
+      addParcel({ label, lat, lng });
+      $("gpsLabel").value = "";
+      $("gpsLat").value = "";
+      $("gpsLng").value = "";
+    }
+
+    function addParcel(parcel) {
+      const duplicate = parcels.some((p) => Math.abs(p.lat - parcel.lat) < 0.000001 && Math.abs(p.lng - parcel.lng) < 0.000001);
+      if (duplicate && !confirm("這個座標已在清單中，仍要加入嗎？")) return;
+      parcels.push({ id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}${Math.random()}`, ...parcel });
+      renderList();
+      updateMapVisuals();
+    }
+
+    function toggleBatchPanel() {
+      const open = els.batchPanel.classList.toggle("hidden") === false;
+      els.batchIcon.className = `fa-solid ${open ? "fa-caret-down" : "fa-caret-right"} mr-1`;
+    }
+
+    async function importBatchParcels() {
+      const text = els.batchInput.value.trim();
+      if (!text) return alert("請貼上地號資料。");
+
+      const pattern = /(臺東市|台東市|成功鎮|關山鎮|卑南鄉|大武鄉|太麻里鄉|東河鄉|長濱鄉|鹿野鄉|池上鄉|綠島鄉|延平鄉|海端鄉|達仁鄉|金峰鄉|蘭嶼鄉)\s*([^\s\d,，;；]+?段)\s*([0-9０-９]+(?:[-－—–_/][0-9０-９]+)?)/g;
+      const items = [];
+      for (const match of text.matchAll(pattern)) {
+        if (parcels.length + items.length >= MAX_PARCELS) break;
+        items.push({
+          townName: match[1] === "台東市" ? "臺東市" : match[1],
+          sectionName: match[2],
+          rawNo: match[3].replace(/[０-９]/g, (s) => String.fromCharCode(s.charCodeAt(0) - 65248))
+        });
+      }
+      if (items.length === 0) return alert("未解析出地號，格式請使用：太麻里鄉金星段872-4。");
+
+      els.batchBtn.disabled = true;
+      let success = 0;
+      try {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          showLoading(`批次匯入 ${i + 1}/${items.length}: ${item.townName}${item.sectionName}${item.rawNo}`);
+          const townCode = townshipCodesByName[item.townName];
+          if (!townCode) continue;
+          if (!sectionCache[townCode]) {
+            els.township.value = townCode;
+            await fetchSections();
+          }
+          const section = sectionCache[townCode]?.find((s) => s.name === item.sectionName);
+          if (!section) {
+            console.warn("找不到地段：", item);
+            continue;
+          }
+          let landNo8;
+          try {
+            landNo8 = formatLandNo(item.rawNo);
+          } catch {
+            continue;
+          }
+          const center = await fetchParcelCenter(townCode, section.code, landNo8, item.rawNo);
+          if (!center) continue;
+          addParcel({ label: `${item.townName}${item.sectionName}${item.rawNo}地號`, ...center });
+          success++;
+        }
+      } finally {
+        hideLoading();
+        els.batchBtn.disabled = false;
+      }
+      alert(success ? `成功匯入 ${success} 筆。` : "未成功匯入。可改用手動 GPS，或以後端代理查詢 NLSC API。");
+    }
+
+    function removeParcel(id) {
+      parcels = parcels.filter((parcel) => parcel.id !== id);
+      renderList();
+      updateMapVisuals();
+    }
+
+    function clearAll() {
+      parcels = [];
+      renderList();
+      updateMapVisuals();
+    }
+
+    function renderList() {
+      els.parcelCount.textContent = parcels.length;
+      els.parcelList.querySelectorAll(".parcel-item").forEach((node) => node.remove());
+      els.emptyState.classList.toggle("hidden", parcels.length > 0);
+      els.optimizeBtn.disabled = parcels.length < 2;
+      els.navBtn.disabled = parcels.length < 1;
+
+      if (parcels.length === 0) return;
+
+      const start = document.createElement("div");
+      start.className = "parcel-item mb-2 rounded-lg border border-indigo-200 bg-indigo-50 p-3";
+      start.innerHTML = `<div class="flex items-center gap-2 text-xs font-bold text-indigo-800"><i class="fa-solid fa-crosshairs"></i><span>起點：${escapeHtml(startPoint.label)}</span></div><div class="mt-1 font-mono text-[10px] text-indigo-500">${startPoint.lat.toFixed(6)}, ${startPoint.lng.toFixed(6)}</div>`;
+      els.parcelList.appendChild(start);
+
+      parcels.forEach((parcel, index) => {
+        const item = document.createElement("div");
+        item.className = "parcel-item mb-2 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-3 shadow-sm";
+        item.innerHTML = `
+          <div class="min-w-0 flex items-center gap-2">
+            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">${index + 1}</span>
+            <div class="min-w-0">
+              <div class="truncate text-xs font-bold text-slate-800">${escapeHtml(parcel.label)}</div>
+              <div class="font-mono text-[10px] text-slate-400">${parcel.lat.toFixed(6)}, ${parcel.lng.toFixed(6)}</div>
+            </div>
+          </div>
+          <div class="flex shrink-0 items-center gap-1">
+            ${parcel.ttgisUrl ? `<button type="button" class="rounded px-2 py-1 text-xs font-bold text-blue-600 hover:bg-blue-50" onclick="openTtgis('${encodeURIComponent(parcel.ttgisUrl)}')">地籍通</button>` : ""}
+            <button type="button" class="rounded px-2 py-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="刪除" onclick="removeParcel('${parcel.id}')"><i class="fa-solid fa-xmark"></i></button>
+          </div>`;
+        els.parcelList.appendChild(item);
+      });
+    }
+
+    function openTtgis(encodedUrl) {
+      const url = decodeURIComponent(encodedUrl);
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#039;" }[ch]));
+    }
+
+    async function setStartFromDevice() {
+      showLoading("取得裝置位置...");
+      try {
+        startPoint = await getCurrentLocation();
+        startPoint.label = "目前位置";
+        renderList();
+        updateMapVisuals();
+        setStatus("已設定起點", "blue");
+      } finally {
+        hideLoading();
+      }
+    }
+
+    function getCurrentLocation() {
+      return new Promise((resolve) => {
+        if (!navigator.geolocation) return resolve({ ...DEFAULT_START });
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, label: "目前位置" }),
+          () => resolve({ ...DEFAULT_START }),
+          { enableHighAccuracy: true, timeout: 7000, maximumAge: 30000 }
+        );
+      });
+    }
+
+    function distanceMeters(a, b) {
+      const r = 6371000;
+      const p1 = a.lat * Math.PI / 180;
+      const p2 = b.lat * Math.PI / 180;
+      const dp = (b.lat - a.lat) * Math.PI / 180;
+      const dl = (b.lng - a.lng) * Math.PI / 180;
+      const x = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+      return 2 * r * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+    }
+
+    async function optimizeRouteTSP() {
+      if (parcels.length < 2) return alert("至少需要 2 個目的地才能排序。");
+      showLoading("依起點計算巡視順序...");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      let current = startPoint;
+      const pool = [...parcels];
+      const ordered = [];
+      while (pool.length) {
+        let bestIndex = 0;
+        let bestDistance = Infinity;
+        pool.forEach((parcel, index) => {
+          const d = distanceMeters(current, parcel);
+          if (d < bestDistance) {
+            bestDistance = d;
+            bestIndex = index;
+          }
+        });
+        current = pool.splice(bestIndex, 1)[0];
+        ordered.push(current);
+      }
+      parcels = ordered;
+      hideLoading();
+      renderList();
+      updateMapVisuals();
+      setStatus("路線已排序", "blue");
+    }
+
+    function updateMapVisuals() {
+      if (!map || !markerLayer) return;
+      markerLayer.clearLayers();
+      if (routeLine) {
+        routeLine.remove();
+        routeLine = null;
+      }
+
+      const bounds = [];
+      const startMarker = L.marker([startPoint.lat, startPoint.lng], {
+        icon: L.divIcon({
+          className: "",
+          html: "<div style='width:30px;height:30px;border-radius:50%;background:#4f46e5;color:white;display:flex;align-items:center;justify-content:center;border:2px solid white;box-shadow:0 2px 8px rgba(0,0,0,.25)'><i class=\"fa-solid fa-crosshairs\" style=\"font-size:12px\"></i></div>",
+          iconSize: [30, 30],
+          iconAnchor: [15, 15]
+        })
+      }).bindPopup(`起點：${escapeHtml(startPoint.label)}`);
+      markerLayer.addLayer(startMarker);
+      bounds.push([startPoint.lat, startPoint.lng]);
+
+      parcels.forEach((parcel, index) => {
+        const point = [parcel.lat, parcel.lng];
+        bounds.push(point);
+        const marker = L.marker(point, {
+          icon: L.divIcon({
+            className: "",
+            html: `<div style="width:30px;height:30px;border-radius:50%;background:#10b981;color:white;display:flex;align-items:center;justify-content:center;font-weight:700;border:2px solid white;box-shadow:0 2px 8px rgba(0,0,0,.25)">${index + 1}</div>`,
+            iconSize: [30, 30],
+            iconAnchor: [15, 15]
+          })
+        }).bindPopup(`<strong>第 ${index + 1} 站</strong><br>${escapeHtml(parcel.label)}<br>${parcel.lat.toFixed(6)}, ${parcel.lng.toFixed(6)}`);
+        markerLayer.addLayer(marker);
+      });
+
+      if (parcels.length > 0) {
+        const path = [[startPoint.lat, startPoint.lng], ...parcels.map((p) => [p.lat, p.lng])];
+        routeLine = L.polyline(path, { color: "#4f46e5", weight: 3, opacity: .72, dashArray: "8 10" }).addTo(map);
+      }
+
+      if (bounds.length > 1) {
+        map.fitBounds(L.latLngBounds(bounds), { padding: [42, 42], maxZoom: 16 });
+      } else {
+        map.setView([22.7554, 121.1505], 11);
+      }
+      setStatus(parcels.length ? `已標記 ${parcels.length} 筆` : "就緒", parcels.length ? "blue" : "emerald");
+    }
+
+    function startGoogleMapNavigation() {
+      if (parcels.length === 0) return;
+      const useParcels = parcels.slice(0, MAX_PARCELS);
+      const fmt = (point) => `${point.lat.toFixed(6)},${point.lng.toFixed(6)}`;
+      const destination = fmt(useParcels[useParcels.length - 1]);
+      const params = new URLSearchParams({
+        api: "1",
+        origin: fmt(startPoint),
+        destination,
+        travelmode: "driving"
+      });
+      if (useParcels.length > 1) {
+        params.set("waypoints", useParcels.slice(0, -1).map(fmt).join("|"));
+      }
+      window.open(`https://www.google.com/maps/dir/?${params.toString()}`, "_blank", "noopener,noreferrer");
+    }
+  </script>
+</body>
+</html>
